@@ -4,11 +4,12 @@ EXPERIMENTS_CATALOG: normalized records JSONL used to auto-pick control products
 (falls back to PRODUCTLENS_DATA, then dataset/output/final/train.jsonl).
 """
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,16 +67,21 @@ def catalog_path():
             or str(ROOT / "dataset" / "output" / "final" / "train.jsonl"))
 
 
-def get_experiment(eid):
+def get_experiment(eid, manage_token):
+    """The experiment, only for the holder of its manage token (401 missing, 403 wrong)."""
     exp = store.get(eid)
     if not exp:
         raise HTTPException(404, "experiment not found")
+    if not manage_token:
+        raise HTTPException(401, "X-Manage-Token header required")
+    if not store.owns(exp, manage_token):
+        raise HTTPException(403, "invalid manage token")
     return exp
 
 
 def view(exp):
     res = store.results(exp["id"])
-    return {"experiment": exp, "results": res, "analysis": lift.analyze(exp, res)}
+    return {"experiment": store.public(exp), "results": res, "analysis": lift.analyze(exp, res)}
 
 
 @router.post("/experiments", status_code=201)
@@ -87,17 +93,19 @@ def create_experiment(req: ExperimentRequest):
         data["control_source"] = "auto: analysis/peers.py"
     else:
         data["control_source"] = "manual"
-    return view(store.create(data))
+    token = secrets.token_urlsafe(32)
+    data["owner_sha256"] = store.digest(token)  # only the hash is stored; the token is shown once, here
+    return {**view(store.create(data)), "manage_token": token}
 
 
 @router.get("/experiments/{eid}")
-def read_experiment(eid: str):
-    return view(get_experiment(eid))
+def read_experiment(eid: str, x_manage_token: str | None = Header(None)):
+    return view(get_experiment(eid, x_manage_token))
 
 
 @router.post("/experiments/{eid}/results", status_code=201)
-def add_result(eid: str, req: ResultRequest):
-    exp = get_experiment(eid)
+def add_result(eid: str, req: ResultRequest, x_manage_token: str | None = Header(None)):
+    exp = get_experiment(eid, x_manage_token)
     if req.kind == "accuracy":
         if req.phase == "before" and lift.accuracy_before(exp, store.results(eid)) is not None:
             raise HTTPException(409, "accuracy_before is already recorded; start a new experiment to change it")

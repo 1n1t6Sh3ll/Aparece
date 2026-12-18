@@ -147,16 +147,25 @@ class ChatApiTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"EXPERIMENTS_DB": os.path.join(self.tmp.name, "e.db")}):
             e = exp.create({"product_id": "p_target", "language": "en", "market": "DE", "problem": "p",
                             "intervention": "i", "optimization_models": ["mock:mock-1"], "holdout_models": [],
-                            "control_products": ["p_heavy"], "accuracy_before": 0.9})
+                            "control_products": ["p_heavy"], "accuracy_before": 0.9,
+                            "owner_sha256": exp.digest("exp-token")})
             exp.add_result(e["id"], "accuracy", {"phase": "after", "accuracy": 0.95})
             exp.create({"product_id": "p_other", "language": "en", "market": "DE", "problem": "p",
                         "intervention": "i", "optimization_models": ["mock:mock-1"]})
-            recs = main.chat_api.collect("p_target")
-            r = self.post(product_id="p_target", message="What is the status of my experiment analysis?").json()
+            recs = main.chat_api.collect("p_target", manage_token="exp-token")
+            r = self.post(mt="exp-token", product_id="p_target",
+                          message="What is the status of my experiment analysis?").json()
+            # chat needs no login: without the experiment's token, or with another one, nothing about it is shown
+            for token in (None, "wrong"):
+                self.assertFalse(any(x["type"].startswith("experiment")
+                                     for x in main.chat_api.collect("p_target", manage_token=token)))
+            anon = self.post(product_id="p_target", message="What is the status of my experiment analysis?").json()
+            self.assertFalse(any(c.startswith("experiment") for c in anon["context"]), anon)
         exp_recs = [x for x in recs if x["type"].startswith("experiment")]
         self.assertEqual({(x["type"], x["id"]) for x in exp_recs if x["type"] != "experiment_result"},
                          {("experiment", e["id"]), ("experiment_analysis", e["id"])})
         self.assertEqual(sum(x["type"] == "experiment_result" for x in exp_recs), 1)
+        self.assertNotIn("owner_sha256", next(x for x in exp_recs if x["type"] == "experiment")["text"])
         analysis = next(x for x in exp_recs if x["type"] == "experiment_analysis")
         self.assertIn('"status":"pending"', analysis["text"])
         self.assertIn(f"experiment_analysis:{e['id']}", r["context"])
