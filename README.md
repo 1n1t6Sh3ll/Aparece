@@ -11,7 +11,7 @@
 [![Docker](https://img.shields.io/badge/docker-ghcr.io%2F1n1t6sh3ll%2Faparece-2496ED)](https://github.com/1n1t6Sh3ll/Aparece/pkgs/container/aparece)
 [![Built by AI agents](https://img.shields.io/badge/built%20by-an%20army%20of%20AI%20agents-8A2BE2)](#-built-by-an-army-of-agents)
 
-**[Try it live →](https://aparece.fly.dev/)** · [Watch the demo](#-demo) · [Run it in 1 command](#-quick-start) · [How it works](docs/HOW_IT_WORKS.md)
+**[Try it live →](https://aparece.fly.dev/)** · [Watch the demo](#-demo) · [Run it in 1 command](#-quick-start) · [How it works](docs/HOW_IT_WORKS.md) · [Security](#-security)
 
 </div>
 
@@ -182,9 +182,25 @@ How the swarm worked:
 - **Split by area.** Agents worked side by side, each on its own part of the code (the fetcher, the API, the web app, the training code, the benchmarks), each on its own branch and pull request.
 - **Tests as the referee.** Every change had to pass the offline test suites in CI before it was merged. No paid API calls ran in tests.
 - **A human in the loop.** One person set the goals, reviewed the pull requests and merged them.
-- **Security review, also by agents.** Parallel agents audited outbound fetching (SSRF), API auth and storage, and the web, extension and deploy settings. The fixes landed with regression tests. See [SECURITY.md](SECURITY.md).
+- **Security review, also by agents.** Parallel agents audited outbound fetching (SSRF), API auth and storage, and the web, extension and deploy settings. Every fix landed with a regression test that fails without it. See [Security](#-security).
 
 The commit history is public. Every agent-written commit says so with a `Co-Authored-By` line.
+
+## 🔒 Security
+
+Aparece fetches pages that anyone pastes in and runs on a public server, so it is built to be safe by default:
+
+| Area | What protects it |
+|---|---|
+| 🌐 **Fetching any URL (SSRF)** | Only http(s) URLs are fetched. Private, loopback, link-local and cloud-metadata addresses are blocked, including IPv4 hidden inside IPv6. The IP the socket actually connects to is checked too, so DNS rebinding can't reach internal hosts. Every redirect is re-checked, and size and time are capped. Webhooks and the link checker use the same guard. |
+| 🔑 **Sign-in** | Access keys are random 256-bit values and only their SHA-256 is stored. The web app keeps them in an **HttpOnly, SameSite=Strict cookie**, which page scripts can't read. Token checks are constant-time. |
+| 🧾 **Ownership** | Experiments, approvals, publishing and prediction confirmations need the owner's token, or the admin token. Anonymous callers can't read them or write to the audit log. |
+| 🛡️ **HTTP hardening** | `nosniff`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, a referrer policy, a ~12 MB request body cap, and per-client rate limits on every route that can spend money. |
+| 💸 **Spend** | Every paid AI call is capped per request and per day. |
+| 📦 **Deploy** | The container runs as non-root. `.env*` files never reach git or the image. docker-compose binds to `127.0.0.1`. CI runs with least privilege. |
+| 🧩 **Extension** | It inserts text with `textContent` only. It sends your key only over https, or to localhost. |
+
+Known limits and how to report a vulnerability privately: [SECURITY.md](SECURITY.md).
 
 ## 🚀 Deploy (Fly.io)
 
@@ -201,7 +217,8 @@ fly ssh sftp put peers.jsonl /data/peers.jsonl          # optional, peer data
 <summary><b>Deployment notes (read before going public)</b></summary>
 
 - **Keys** live only in your host's secrets. Never put them in git or in a public build variable such as `VITE_*`. Use dedicated keys with a monthly spend limit.
-- **The paid routes have no login.** Anyone who can reach the site can spend up to the caps. Put the site behind password protection or a proxy if you need to restrict it.
+- **The paid routes have no login.** Anyone who can reach the site can spend up to the caps, and they are rate-limited per visitor. Put the site behind password protection or a proxy if you need to restrict it.
+- **Set `GOVERNANCE_ADMIN_TOKEN`** if you need the full audit log, or want to publish or confirm products that aren't monitored. Owners otherwise use their own manage token.
 - **State lives on the `/data` volume.** That includes the SQLite databases for profiles, monitoring, governance, webhooks and experiments, plus `peers.jsonl`. Take snapshots if the data matters (`fly volumes snapshots list`).
 - **Run one machine only.** The in-memory spend caps and SQLite assume a single instance.
 - **Rate limits are per visitor.** `fly.toml` sets `PROFILE_TRUST_PROXY=1` so limits use the client IP that Fly forwards. Don't set it when the app isn't behind a trusted proxy.
