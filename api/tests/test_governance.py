@@ -93,6 +93,12 @@ class GovernanceTest(unittest.TestCase):
         r = client.post("/v1/predictions/confirm", json={**body, "approval_id": aid})
         self.assertEqual((r.status_code, r.json()["approved_by"]), (200, "merchant@x"))
 
+    def test_non_ascii_tokens_are_rejected_not_500(self):
+        bad = "t\u00e9".encode("latin-1")  # header bytes outside ASCII; compare_digest(str, str) would raise
+        self.assertEqual(self.approve("x", headers={"X-Governance-Token": bad}).status_code, 401)
+        r = client.get("/v1/audit-log", headers={"X-Governance-Admin-Token": bad})
+        self.assertEqual(r.status_code, 401)  # not admin; falls through to the manage-token check
+
     def test_approvals_disabled_without_token(self):
         with mock.patch.dict(os.environ, {"GOVERNANCE_TOKEN": ""}):
             self.assertEqual(self.approve("x").status_code, 503)

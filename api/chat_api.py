@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -205,9 +205,14 @@ def audit_log(req, result, manage_token=None):
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest, x_manage_token: str | None = Header(None)):
+async def chat(req: ChatRequest, request: Request, x_manage_token: str | None = Header(None)):
+    try:  # CHAT_TOKEN is optional (the web UI sends none), so a paid CHAT_LLM needs a per-client cap
+        from profile_api import rate_limit
+        rate_limit(request, "chat", "CHAT_RATE_LIMIT", 30)
+    except ImportError:
+        pass
     expected = os.environ.get("CHAT_TOKEN")
-    if expected and not (req.token and hmac.compare_digest(req.token, expected)):
+    if expected and not (req.token and hmac.compare_digest(req.token.encode(), expected.encode())):
         raise HTTPException(401, "invalid chat token")
     try:
         backend = llm.get()

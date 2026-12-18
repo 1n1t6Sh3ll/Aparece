@@ -30,7 +30,7 @@ def owned_pids(x_manage_token):
 def scope(x_manage_token, x_governance_admin_token):
     """None = admin (all entries); else the product ids this caller's manage token(s) own."""
     admin = os.environ.get("GOVERNANCE_ADMIN_TOKEN")
-    if admin and x_governance_admin_token and hmac.compare_digest(x_governance_admin_token, admin):
+    if admin and x_governance_admin_token and hmac.compare_digest(x_governance_admin_token.encode(), admin.encode()):
         return None
     if not x_manage_token:
         raise HTTPException(401, "X-Manage-Token header required")
@@ -76,7 +76,8 @@ def decide(req: ApprovalRequest, x_governance_token: str | None = Header(None)):
     token = os.environ.get("GOVERNANCE_TOKEN")
     if not token:
         raise HTTPException(503, "approvals disabled: GOVERNANCE_TOKEN not set")
-    if not x_governance_token or not hmac.compare_digest(x_governance_token, token):
+    # bytes: compare_digest raises TypeError (a 500) on non-ASCII str input
+    if not x_governance_token or not hmac.compare_digest(x_governance_token.encode(), token.encode()):
         raise HTTPException(401, "invalid governance token")
     try:
         return policy.approve(req.approval_id, req.approver, req.role, req.approve)

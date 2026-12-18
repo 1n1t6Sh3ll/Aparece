@@ -128,6 +128,20 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual((row["status"], row["detail"]), ("blocked", "robots_disallowed"))
         self.assertEqual(len(s.calls), 1)
 
+    def test_robots_body_read_is_capped(self):
+        class Huge(Resp):  # no .text: reading the whole body would raise
+            def __init__(self):
+                self.status_code, self.headers, self.encoding = 200, CaseInsensitiveDict(), "utf-8"
+
+            def iter_content(self, n):
+                assert n <= 500_000
+                yield b"User-agent: *\nDisallow: /products/\n"
+                yield b"x" * 10 ** 9  # never consumed
+
+        r = Huge()
+        c, _ = checker({("GET", "https://shop.example.com/robots.txt"): r})
+        self.assertEqual(c.check(U)["detail"], "robots_disallowed")
+
     def test_errors(self):
         c, _ = checker({("HEAD", U): Resp(503), ("GET", U): Resp(503)})
         self.assertEqual(c.check(U)["status"], "error")

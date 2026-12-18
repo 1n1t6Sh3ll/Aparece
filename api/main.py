@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dataset" / "collec
 from bs4 import BeautifulSoup  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import RedirectResponse  # noqa: E402
+from fastapi.responses import JSONResponse, RedirectResponse  # noqa: E402
 from pydantic import BaseModel, Field, model_validator  # noqa: E402
 
 from extract import as_list, build_raw, json_ld_nodes, ld_type  # noqa: E402
@@ -23,9 +23,42 @@ import monitor_api  # noqa: E402
 import audit_api  # noqa: E402
 
 VERSION = "0.1.0"
+MAX_BODY = 4 * safe_fetch.MAX_BYTES  # largest field: html of up to MAX_BYTES chars, at most 4 UTF-8 bytes each
+SECURITY_HEADERS = [(b"x-content-type-options", b"nosniff"), (b"x-frame-options", b"DENY"),
+                    (b"content-security-policy", b"frame-ancestors 'none'"),
+                    (b"referrer-policy", b"strict-origin-when-cross-origin")]
+
+
+class Hardening:
+    """Security headers on every response (a route's own value wins) and a request body cap: bodies must declare a
+    Content-Length of at most MAX_BODY (uvicorn then never reads more than that)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def send_secure(msg):
+            if msg["type"] == "http.response.start":
+                have = {k.lower() for k, _ in msg.get("headers", [])}
+                msg["headers"] = [*msg.get("headers", []), *(h for h in SECURITY_HEADERS if h[0] not in have)]
+            await send(msg)
+
+        h = dict(scope["headers"])
+        size = h.get(b"content-length")
+        if size is None and b"transfer-encoding" in h:
+            return await JSONResponse({"detail": "Content-Length required"}, 411)(scope, receive, send_secure)
+        if size is not None and (not size.isdigit() or int(size) > MAX_BODY):
+            return await JSONResponse({"detail": "request body too large"}, 413)(scope, receive, send_secure)
+        await self.app(scope, receive, send_secure)
+
+
 app = FastAPI(title="Aparece API", version=VERSION)
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+app.add_middleware(Hardening)
 app.include_router(dashboard_api.router)
 app.include_router(monitor_api.router)
 app.include_router(audit_api.router)  # also serves the web UI at "/" and "/assets/*" (exact routes, no catch-all)

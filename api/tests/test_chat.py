@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
+import profile_api  # noqa: E402
 from chat import engine, llm  # noqa: E402
 from governance import audit  # noqa: E402
 from monitor import store  # noqa: E402
@@ -91,6 +92,7 @@ class ChatApiTest(unittest.TestCase):
                "CHAT_LLM": "stub", "CHAT_TOKEN": "", "CHAT_COMPANY_PROFILE": ""}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
+        profile_api._hits.clear()
         p, self.token = store.enroll("https://shop.example.com/p/p_target")
         self.pid, self.internal = p["public_id"], p["id"]
         for day, price, vis in (("2026-09-01", 20.0, 0.25), ("2026-09-08", 24.0, 0.5)):
@@ -206,6 +208,15 @@ class ChatApiTest(unittest.TestCase):
             self.assertEqual(self.post(message="price", token="s3cret").status_code, 200)
         self.assertEqual(self.post(message="").status_code, 422)
         self.assertEqual(self.post(message="x", history=[{"role": "system", "content": "x"}]).status_code, 422)
+
+    def test_non_ascii_token_is_401_not_500(self):
+        with mock.patch.dict(os.environ, {"CHAT_TOKEN": "s3cret"}):
+            self.assertEqual(self.post(message="price", token="s3cr\u00e9t").status_code, 401)
+
+    def test_rate_limited_per_client(self):
+        with mock.patch.dict(os.environ, {"CHAT_RATE_LIMIT": "2"}):
+            codes = [self.post(message="price").status_code for _ in range(3)]
+        self.assertEqual(codes, [200, 200, 429])
 
 
 if __name__ == "__main__":

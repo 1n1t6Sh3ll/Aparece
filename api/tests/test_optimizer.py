@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
+import profile_api  # noqa: E402
 from governance import audit, policy  # noqa: E402
 from optimizer import fix, guard  # noqa: E402
 from optimizer.truth import json_ld, product_truth  # noqa: E402
@@ -63,6 +64,7 @@ class OptimizerTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
+        profile_api._hits.clear()
 
     def test_truth_uses_evidence_only(self):
         rec = copy.deepcopy(RECORD)
@@ -157,6 +159,11 @@ class OptimizerTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(len(r.json()["candidates"]), 2)
         self.assertEqual(client.post("/v1/optimize", json={"product": RECORD, "candidates": 9}).status_code, 422)
+
+    def test_api_rate_limited_per_client(self):
+        with mock.patch.dict(os.environ, {"OPTIMIZE_RATE_LIMIT": "1"}):
+            codes = [client.post("/v1/optimize", json={"product": RECORD}).status_code for _ in range(2)]
+        self.assertEqual(codes, [200, 429])
 
     def test_unparseable_backend_falls_back_to_facts(self):
         out = fix.generate(RECORD, "en", None, backend=lambda s, u: "not json")

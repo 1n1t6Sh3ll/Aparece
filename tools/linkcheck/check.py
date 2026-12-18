@@ -144,8 +144,9 @@ class Checker:
     def _request(self, method, url):
         self.guard(url)  # SSRF: http(s) + public IPs, re-checked on every redirect hop
         self.throttle.wait(host_of(url))
-        return self.session.request(method, url, allow_redirects=False, timeout=self.timeout,
-                                    stream=method == "GET")
+        with safe_fetch.pinned():  # DNS rebinding: the connected IP is checked too
+            return self.session.request(method, url, allow_redirects=False, timeout=self.timeout,
+                                        stream=method == "GET")
 
     def _follow(self, method, url):
         for _ in range(MAX_REDIRECTS + 1):
@@ -166,7 +167,8 @@ class Checker:
                 return self.robots[key]
         try:
             r, _ = self._follow("GET", key + "/robots.txt")
-            txt = r.text[:500_000] if 200 <= r.status_code < 300 else ("" if 400 <= r.status_code < 500 else None)
+            raw = next(r.iter_content(500_000), b"") if 200 <= r.status_code < 300 else b""  # never read an unbounded body
+            txt = raw.decode(r.encoding or "utf-8", errors="replace") if 200 <= r.status_code < 300 else ("" if 400 <= r.status_code < 500 else None)
             r.close()
         except (requests.RequestException, safe_fetch.FetchError):
             txt = None

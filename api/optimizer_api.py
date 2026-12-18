@@ -9,7 +9,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +44,12 @@ class PublishRequest(BaseModel):
 
 
 @router.post("/optimize")
-def optimize(req: OptimizeRequest):
+def optimize(req: OptimizeRequest, request: Request):
+    try:  # anonymous route that may call a paid OPTIMIZER_BACKEND: per-client cap
+        from profile_api import rate_limit
+        rate_limit(request, "optimize", "OPTIMIZE_RATE_LIMIT", 30)
+    except ImportError:
+        pass
     gaps = req.gaps
     if gaps is None and req.peers:
         from analysis.gaps import analyze
