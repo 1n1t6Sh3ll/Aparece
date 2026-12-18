@@ -177,6 +177,45 @@ Aparece was built by **one human directing a swarm of AI coding agents** (Claude
 | 🔀 **Merged pull requests** | **104** |
 | 🤝 **Commits co-authored by AI agents** | **209** |
 
+### The agent architecture
+
+```mermaid
+flowchart TB
+    H(["👤 Human lead<br/>sets goals, reviews, merges"])
+    H -->|"splits the work into<br/>independent areas"| O["🧭 Orchestrating agent<br/>plans, briefs, checks results"]
+
+    subgraph SWARM["🤖 Parallel agents, one area each, on separate branches"]
+        direction LR
+        A1["🌐 Fetch + extract<br/>api/safe_fetch.py<br/>dataset/collect/"]
+        A2["⚙️ API + rank<br/>api/, analysis/"]
+        A3["✍️ Writer + fact-check<br/>optimizer/"]
+        A4["🧠 Fine-tuning<br/>train/ (Qwen QLoRA)"]
+        A5["📊 Benchmarks<br/>benchmark/"]
+        A6["🖥️ Web app + extension<br/>web/, extension/"]
+    end
+
+    O --> A1 & A2 & A3 & A4 & A5 & A6
+    A1 & A2 & A3 & A4 & A5 & A6 --> PR["🔀 One pull request per change"]
+    PR --> CI{"✅ CI referee<br/>offline tests + web build<br/>no paid API calls"}
+    CI -->|"fails"| FIX["🔁 Agent fixes and pushes again"]
+    FIX --> CI
+    CI -->|"passes"| REV["👤 Human review"]
+    REV -->|"approved"| MAIN[("🌳 main")]
+
+    subgraph SEC["🔒 Security review swarm, run in parallel"]
+        direction LR
+        S1["SSRF + fetching"]
+        S2["API auth + storage"]
+        S3["Web, extension, deploy"]
+    end
+
+    MAIN --> SEC
+    SEC -->|"fixes + regression tests"| PR
+    MAIN --> SHIP["🚀 Docker image → Fly.io"]
+```
+
+**Why it works:** each agent owns a disjoint set of files, so parallel work never collides. CI is the referee that never gets tired. The human only decides what to build and what to merge.
+
 How the swarm worked:
 
 - **Split by area.** Agents worked side by side, each on its own part of the code (the fetcher, the API, the web app, the training code, the benchmarks), each on its own branch and pull request.
