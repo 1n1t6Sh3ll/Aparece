@@ -27,10 +27,15 @@ def owned_pids(x_manage_token):
     return store.pids_for_tokens(tokens) if tokens else []
 
 
+def is_admin(x_governance_admin_token):
+    admin = os.environ.get("GOVERNANCE_ADMIN_TOKEN")
+    return bool(admin and x_governance_admin_token
+                and hmac.compare_digest(x_governance_admin_token.encode(), admin.encode()))
+
+
 def scope(x_manage_token, x_governance_admin_token):
     """None = admin (all entries); else the product ids this caller's manage token(s) own."""
-    admin = os.environ.get("GOVERNANCE_ADMIN_TOKEN")
-    if admin and x_governance_admin_token and hmac.compare_digest(x_governance_admin_token.encode(), admin.encode()):
+    if is_admin(x_governance_admin_token):
         return None
     if not x_manage_token:
         raise HTTPException(401, "X-Manage-Token header required")
@@ -85,10 +90,25 @@ def decide(req: ApprovalRequest, x_governance_token: str | None = Header(None)):
         raise HTTPException(409, str(e))
 
 
+def acting_owner(record_id, x_manage_token, x_governance_admin_token):
+    """Write routes that log to the audit trail and open approvals: the caller must hold the manage token of the
+    product it acts on (401 missing, 403 not the owner), or the admin token. Returns the product's internal id, the
+    tenant its rows are scoped to (None for an unmonitored record under admin)."""
+    rid = str(record_id or "")
+    pid = int(rid) if rid.isdigit() else store.pid_for(rid) if rid else None
+    if is_admin(x_governance_admin_token):
+        return pid
+    if not x_manage_token:
+        raise HTTPException(401, "X-Manage-Token header required")
+    if pid is None or pid not in owned_pids(x_manage_token):
+        raise HTTPException(403, "manage token does not own this product")
+    return pid
+
+
 @router.post("/predictions/confirm")
-def confirm(req: ConfirmRequest, x_manage_token: str | None = Header(None)):
-    pid = int(req.record_id) if req.record_id.isdigit() else store.pid_for(req.record_id)
-    owner = pid if pid is not None and pid in owned_pids(x_manage_token) else None  # tenant only if token owns it
+def confirm(req: ConfirmRequest, x_manage_token: str | None = Header(None),
+            x_governance_admin_token: str | None = Header(None)):
+    owner = acting_owner(req.record_id, x_manage_token, x_governance_admin_token)
     try:
         return hooks.confirm_prediction(req.record_id, req.field, req.value, req.actor, req.approval_id, owner)
     except policy.ApprovalRequired as e:

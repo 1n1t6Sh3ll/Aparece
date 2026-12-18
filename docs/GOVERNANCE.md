@@ -55,7 +55,7 @@ Rows and approval requests carry `owner_pid`, which is the monitored product the
   - `X-Governance-Admin-Token`, which must equal `GOVERNANCE_ADMIN_TOKEN`. This is the full view and is off when the variable is unset.
 - An approval can be used only under the same owner it was requested for, so tenant A's approval cannot run an action for tenant B or for an unscoped caller.
 - `POST /v1/chat` attributes its audit entry to `product_id` only when `X-Manage-Token` owns that product. Otherwise the entry is logged as `anonymous` with no product reference.
-- `POST /v1/predictions/confirm` scopes the request to the tenant when `X-Manage-Token` owns `record_id`.
+- `POST /v1/predictions/confirm` and `POST /v1/optimize/publish` need `X-Manage-Token` owning the product (`record_id`, or `product.product_id` as a monitor public id) or `X-Governance-Admin-Token`. A missing token gets 401 and a token for another product gets 403, so anonymous callers cannot write audit rows or open approvals. The request is scoped to that product's tenant.
 - Entries without an owner, such as optimizer, benchmark and scheduler entries or entries created before this change, appear only in the admin view.
 - Profile tokens (`X-Profile-Token`) have no server-side store yet, so they are not accepted here.
 

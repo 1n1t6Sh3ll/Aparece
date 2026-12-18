@@ -84,13 +84,15 @@ class GovernanceTest(unittest.TestCase):
 
     def test_prediction_confirmation_via_api(self):
         body = {"record_id": "r1", "field": "material", "value": "cotton", "actor": "ops"}
-        r = client.post("/v1/predictions/confirm", json=body)
+        self.assertEqual(client.post("/v1/predictions/confirm", json=body).status_code, 401)  # anonymous: no write
+        self.assertEqual(audit.entries(), [])
+        r = client.post("/v1/predictions/confirm", json=body, headers=ADMIN)  # r1 is not monitored: admin only
         self.assertEqual(r.status_code, 403)
         aid = r.json()["detail"]["approval_id"]
         self.assertEqual(self.approve(aid, approver="merchant@x", role=policy.MERCHANT).status_code, 200)
-        r = client.post("/v1/predictions/confirm", json={**body, "value": "wool", "approval_id": aid})
+        r = client.post("/v1/predictions/confirm", json={**body, "value": "wool", "approval_id": aid}, headers=ADMIN)
         self.assertEqual(r.status_code, 403)  # different value is not what was approved
-        r = client.post("/v1/predictions/confirm", json={**body, "approval_id": aid})
+        r = client.post("/v1/predictions/confirm", json={**body, "approval_id": aid}, headers=ADMIN)
         self.assertEqual((r.status_code, r.json()["approved_by"]), (200, "merchant@x"))
 
     def test_non_ascii_tokens_are_rejected_not_500(self):
@@ -136,8 +138,10 @@ class TenantScopeTest(GovernanceTest):
     def test_approvals_scoped(self):
         body = {"record_id": str(self.a), "field": "material", "value": "cotton", "actor": "ops"}
         client.post("/v1/predictions/confirm", json=body, headers={"X-Manage-Token": self.tok_a})
-        client.post("/v1/predictions/confirm", json={**body, "record_id": str(self.b)},  # b's product, a's token
-                    headers={"X-Manage-Token": self.tok_a})
+        r = client.post("/v1/predictions/confirm", json={**body, "record_id": str(self.b)},  # b's product, a's token
+                        headers={"X-Manage-Token": self.tok_a})
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("does not own", r.text)
         self.assertEqual(len(client.get("/v1/approvals", headers={"X-Manage-Token": self.tok_a}).json()["pending"]), 1)
         self.assertEqual(client.get("/v1/approvals", headers={"X-Manage-Token": self.tok_b}).json()["pending"], [])
         self.assertEqual(client.get("/v1/approvals").status_code, 401)
@@ -147,9 +151,9 @@ class TenantScopeTest(GovernanceTest):
         r = client.post("/v1/predictions/confirm", json=body, headers={"X-Manage-Token": self.tok_a})
         aid = r.json()["detail"]["approval_id"]
         self.assertEqual(self.approve(aid, approver="merchant@a", role=policy.MERCHANT).status_code, 200)
-        for headers in ({}, {"X-Manage-Token": self.tok_b}):  # same request, not a's tenant
+        for headers, code in (({}, 401), ({"X-Manage-Token": self.tok_b}, 403)):  # same request, not a's tenant
             r = client.post("/v1/predictions/confirm", json={**body, "approval_id": aid}, headers=headers)
-            self.assertEqual(r.status_code, 403)
+            self.assertEqual(r.status_code, code)
         with self.assertRaises(policy.ApprovalRequired):
             policy.require("confirm_model_prediction", "ops", target=f"{self.a}#material",
                            details={"value": "cotton"}, approval_id=aid, owner=self.b)

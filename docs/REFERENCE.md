@@ -57,7 +57,7 @@ All under `/v1` (OpenAPI at `/docs` and `/openapi.json`). `X-Manage-Token` is re
 | | `GET /monitored`, `DELETE /enroll/{public_id}`, `POST /monitored/{public_id}/crawl`, `GET /products/{public_id}/history`, `/snapshots`, `/snapshots/{a}/diff/{b}`, `/trends` | `X-Manage-Token` |
 | Chat | `POST /chat` | `token` in body when `CHAT_TOKEN` is set; `X-Manage-Token` for a monitored product |
 | Generate Fix | `POST /optimize` | none |
-| | `POST /optimize/publish` | Merchant approval (`publish_suggestions`, `approval_id`) |
+| | `POST /optimize/publish` | `X-Manage-Token` owning `product.product_id` (a monitor public id) or `X-Governance-Admin-Token`, then Merchant approval (`publish_suggestions`, `approval_id`) |
 | AI comparison | `GET /shootout` | none |
 | | `POST /shootout/live` (`{product, language}`, capped by `SHOOTOUT_LIVE_MAX_USD`, `SHOOTOUT_LIVE_DAILY_USD`, `SHOOTOUT_LIVE_RATE_LIMIT`) | none |
 | AI visibility (live) | `POST /visibility/live` (`{product, language}`: asks GPT and Claude 6 shopping questions each, returns per-model `asked`, `mentioned`, `mention_rate`, `top3`, `best_position`, `brands_named_instead`, plus `questions_used`, `cost_usd`, `caveats`; `available: false, reason: no_api_key` without keys; partial results at a spend cap; 24 h in-memory cache) | none; `VISIBILITY_LIVE_MAX_USD` (0.05), `VISIBILITY_LIVE_DAILY_USD` (1), `VISIBILITY_LIVE_RATE_LIMIT` (3/min) |
@@ -67,7 +67,7 @@ All under `/v1` (OpenAPI at `/docs` and `/openapi.json`). `X-Manage-Token` is re
 | Governance | `GET /governance/policy` | none |
 | | `GET /audit-log`, `GET /approvals` | `X-Manage-Token` (own products) or `X-Governance-Admin-Token` = `GOVERNANCE_ADMIN_TOKEN` |
 | | `POST /approvals` | `X-Governance-Token` = `GOVERNANCE_TOKEN` (503 if unset) |
-| | `POST /predictions/confirm` | optional `X-Manage-Token` (tenant-scoped when it owns the product) |
+| | `POST /predictions/confirm` | `X-Manage-Token` owning `record_id`, or `X-Governance-Admin-Token` (401 missing, 403 not the owner) |
 
 Governance, optimizer, experiments, chat, shootout and webhooks routers are mounted only when their packages import. The audit site is served at `/`; `/dashboard*` redirects there.
 

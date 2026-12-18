@@ -9,7 +9,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,21 +66,24 @@ def optimize(req: OptimizeRequest, request: Request):
 
 
 @router.post("/optimize/publish")
-def publish(req: PublishRequest):
+def publish(req: PublishRequest, x_manage_token: str | None = Header(None),
+            x_governance_admin_token: str | None = Header(None)):
     if policy is None:
         raise HTTPException(503, "governance unavailable; publishing is disabled")
+    from governance_api import acting_owner  # mounted together with governance
+    target = str(req.product.get("product_id") or "")
+    owner = acting_owner(target, x_manage_token, x_governance_admin_token)  # anonymous callers cannot write the log
     problems = fix.verify_suggestion(req.product, req.suggestion)
     if problems:
         try:  # forbidden action: this only writes the denied attempt to the audit log
-            policy.require("fabricate_claims", req.actor, target=str(req.product.get("product_id") or ""),
-                           details=req.suggestion)
+            policy.require("fabricate_claims", req.actor, target=target, details=req.suggestion, owner=owner)
         except policy.Forbidden:
             pass
         raise HTTPException(422, {"detail": "suggestion is not grounded in Product Truth", "problems": problems})
     keep = {k: req.suggestion.get(k) for k in ("language", "title", "description", "json_ld")}
     try:
-        decision = policy.require("publish_suggestions", req.actor, target=str(req.product.get("product_id") or ""),
-                                  details=keep, approval_id=req.approval_id)
+        decision = policy.require("publish_suggestions", req.actor, target=target, details=keep,
+                                  approval_id=req.approval_id, owner=owner)
     except policy.ApprovalRequired as e:
         raise HTTPException(403, {"detail": str(e), "approval_id": e.approval_id, "owner": e.owner})
     return {"status": "approved_for_publish", "approved_by": decision["approved_by"], "suggestion": keep,

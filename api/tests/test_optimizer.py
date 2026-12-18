@@ -60,10 +60,13 @@ class OptimizerTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         p = mock.patch.dict(os.environ, {"GOVERNANCE_DB": os.path.join(self.tmp.name, "g.db"),
                                          "GOVERNANCE_TOKEN": "t0k", "OPTIMIZER_BACKEND": "stub",
+                                         "GOVERNANCE_ADMIN_TOKEN": "adm1n", "MONITOR_DB": os.path.join(self.tmp.name, "m.db"),
                                          "OPTIMIZER_PAIRS_LOG": os.path.join(self.tmp.name, "pairs.jsonl")})
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
+        client.headers["X-Governance-Admin-Token"] = "adm1n"  # publish needs the product's owner or the admin
+        self.addCleanup(client.headers.pop, "X-Governance-Admin-Token", None)
         profile_api._hits.clear()
 
     def test_truth_uses_evidence_only(self):
@@ -291,6 +294,23 @@ class OptimizerTest(unittest.TestCase):
         self.assertEqual(r.json()["approved_by"], "merchant@x")
         changed = dict(body, approval_id=aid, suggestion=dict(sug, title="Northwind Everyday Tee"))
         self.assertEqual(client.post("/v1/optimize/publish", json=changed).status_code, 403)  # approval was single-use
+
+    def test_api_publish_needs_owner_or_admin(self):
+        from monitor import store
+        sug = {"language": "en", "title": "Northwind Everyday Tee", "description": "Regular fit.", "json_ld": {}}
+        client.headers.pop("X-Governance-Admin-Token")
+        n = len(audit.entries(1000))
+        body = {"product": RECORD, "suggestion": sug, "actor": "m@x"}
+        self.assertEqual(client.post("/v1/optimize/publish", json=body).status_code, 401)
+        self.assertEqual(client.post("/v1/optimize/publish", json=body, headers={"X-Manage-Token": "x"}).status_code, 403)
+        self.assertEqual(len(audit.entries(1000)), n)  # refused callers write nothing to the audit log
+        prod, tok = store.enroll("https://shop.example.com/p/p_1")
+        owned = dict(body, product=dict(RECORD, product_id=prod["public_id"]))
+        r = client.post("/v1/optimize/publish", json=owned, headers={"X-Manage-Token": tok})
+        self.assertIn(r.status_code, (403, 422), r.text)  # past auth: now only grounding or approval decide
+        if r.status_code == 403:
+            self.assertIn("approval_id", r.json()["detail"])
+        self.assertEqual(audit.entries(1)[0]["owner_pid"], prod["id"])  # scoped to the owner's tenant
 
     def test_api_publish_rejects_fabrication(self):
         sug = {"language": "en", "title": "Northwind Everyday Tee", "description": "Waterproof. Made in Italy.",
