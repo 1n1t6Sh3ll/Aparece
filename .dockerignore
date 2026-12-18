@@ -33,3 +33,4 @@ api/tests/
 **/tests/
 **/__pycache__
 **/.env
+**/.env.*
