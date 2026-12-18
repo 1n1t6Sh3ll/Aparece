@@ -2,6 +2,8 @@
 
 EXPERIMENTS_DB: database path (default experiments/data/experiments.db).
 """
+import hashlib
+import hmac
 import json
 import os
 import sqlite3
@@ -27,6 +29,22 @@ def utcnow():
 
 def exp_id(n):
     return f"EXP-{n:06d}"
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def owns(exp, token):
+    """True when token is the experiment's manage token. Ids are sequential (EXP-000001), so the token, not the id,
+    is the access check. Experiments made before ownership have no hash: no API access (export them with the CLI)."""
+    h = exp.get("owner_sha256")
+    return bool(h and token and hmac.compare_digest(h, digest(token)))
+
+
+def public(exp):
+    """The experiment without its token hash, for anything sent to a client or a chat model."""
+    return {k: v for k, v in exp.items() if k != "owner_sha256"}
 
 
 def parse_id(eid):

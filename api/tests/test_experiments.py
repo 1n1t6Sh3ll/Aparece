@@ -42,6 +42,7 @@ class ExperimentsTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(client.headers.pop, "X-Manage-Token", None)
 
     def create(self, **kw):
         body = {"product_id": "p_target", "language": "en", "market": "US", "problem": "missing fabric weight",
@@ -50,6 +51,7 @@ class ExperimentsTest(unittest.TestCase):
                 "changed_products": ["p_heavy"], "accuracy_before": 0.9, **kw}
         r = client.post("/v1/experiments", json=body)
         self.assertEqual(r.status_code, 201, r.text)
+        client.headers["X-Manage-Token"] = r.json()["manage_token"]  # later calls act as this experiment's owner
         return r.json()["experiment"]
 
     def bench(self, eid, phase, split, t, c, hold_t=None, runs=(0.0, 0.01, -0.01)):
@@ -134,6 +136,25 @@ class ExperimentsTest(unittest.TestCase):
         a = self.bench(eid, "post", "dev", 0.4, 0.2, runs=(0.0,))["analysis"]
         self.assertIsNone(a["lifts"]["dev"]["optimization"]["mention_rate"]["ci95_pp"])
         self.assertIn("no CI", a["statement"])
+
+    def test_only_the_owner_can_read_or_add_results(self):
+        eid = self.create()["id"]
+        token = client.headers.pop("X-Manage-Token")
+        url = f"/v1/experiments/{eid}"
+        acc = {"kind": "accuracy", "phase": "after", "accuracy": 0.95}
+        self.assertEqual(client.get(url).status_code, 401)
+        self.assertEqual(client.post(url + "/results", json=acc).status_code, 401)
+        self.assertEqual(client.get(url, headers={"X-Manage-Token": "wrong"}).status_code, 403)
+        self.assertEqual(client.post(url + "/results", json=acc, headers={"X-Manage-Token": "wrong"}).status_code, 403)
+        r = client.get(url, headers={"X-Manage-Token": token})
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("owner_sha256", r.json()["experiment"])  # the hash never leaves the server
+        self.assertEqual(client.post(url + "/results", json=acc, headers={"X-Manage-Token": token}).status_code, 201)
+
+    def test_experiment_without_owner_hash_is_closed(self):
+        from experiments import store
+        eid = store.create({"product_id": "p", "language": "en"})["id"]  # made before ownership existed
+        self.assertEqual(client.get(f"/v1/experiments/{eid}", headers={"X-Manage-Token": "x"}).status_code, 403)
 
     def test_errors(self):
         self.assertEqual(client.get("/v1/experiments/EXP-000999").status_code, 404)

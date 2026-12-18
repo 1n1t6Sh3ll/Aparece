@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
+import profile_api  # noqa: E402
 from chat import engine, llm  # noqa: E402
 from governance import audit  # noqa: E402
 from monitor import store  # noqa: E402
@@ -91,6 +92,7 @@ class ChatApiTest(unittest.TestCase):
                "CHAT_LLM": "stub", "CHAT_TOKEN": "", "CHAT_COMPANY_PROFILE": ""}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
+        profile_api._hits.clear()
         p, self.token = store.enroll("https://shop.example.com/p/p_target")
         self.pid, self.internal = p["public_id"], p["id"]
         for day, price, vis in (("2026-09-01", 20.0, 0.25), ("2026-09-08", 24.0, 0.5)):
@@ -145,16 +147,25 @@ class ChatApiTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"EXPERIMENTS_DB": os.path.join(self.tmp.name, "e.db")}):
             e = exp.create({"product_id": "p_target", "language": "en", "market": "DE", "problem": "p",
                             "intervention": "i", "optimization_models": ["mock:mock-1"], "holdout_models": [],
-                            "control_products": ["p_heavy"], "accuracy_before": 0.9})
+                            "control_products": ["p_heavy"], "accuracy_before": 0.9,
+                            "owner_sha256": exp.digest("exp-token")})
             exp.add_result(e["id"], "accuracy", {"phase": "after", "accuracy": 0.95})
             exp.create({"product_id": "p_other", "language": "en", "market": "DE", "problem": "p",
                         "intervention": "i", "optimization_models": ["mock:mock-1"]})
-            recs = main.chat_api.collect("p_target")
-            r = self.post(product_id="p_target", message="What is the status of my experiment analysis?").json()
+            recs = main.chat_api.collect("p_target", manage_token="exp-token")
+            r = self.post(mt="exp-token", product_id="p_target",
+                          message="What is the status of my experiment analysis?").json()
+            # chat needs no login: without the experiment's token, or with another one, nothing about it is shown
+            for token in (None, "wrong"):
+                self.assertFalse(any(x["type"].startswith("experiment")
+                                     for x in main.chat_api.collect("p_target", manage_token=token)))
+            anon = self.post(product_id="p_target", message="What is the status of my experiment analysis?").json()
+            self.assertFalse(any(c.startswith("experiment") for c in anon["context"]), anon)
         exp_recs = [x for x in recs if x["type"].startswith("experiment")]
         self.assertEqual({(x["type"], x["id"]) for x in exp_recs if x["type"] != "experiment_result"},
                          {("experiment", e["id"]), ("experiment_analysis", e["id"])})
         self.assertEqual(sum(x["type"] == "experiment_result" for x in exp_recs), 1)
+        self.assertNotIn("owner_sha256", next(x for x in exp_recs if x["type"] == "experiment")["text"])
         analysis = next(x for x in exp_recs if x["type"] == "experiment_analysis")
         self.assertIn('"status":"pending"', analysis["text"])
         self.assertIn(f"experiment_analysis:{e['id']}", r["context"])
@@ -206,6 +217,15 @@ class ChatApiTest(unittest.TestCase):
             self.assertEqual(self.post(message="price", token="s3cret").status_code, 200)
         self.assertEqual(self.post(message="").status_code, 422)
         self.assertEqual(self.post(message="x", history=[{"role": "system", "content": "x"}]).status_code, 422)
+
+    def test_non_ascii_token_is_401_not_500(self):
+        with mock.patch.dict(os.environ, {"CHAT_TOKEN": "s3cret"}):
+            self.assertEqual(self.post(message="price", token="s3cr\u00e9t").status_code, 401)
+
+    def test_rate_limited_per_client(self):
+        with mock.patch.dict(os.environ, {"CHAT_RATE_LIMIT": "2"}):
+            codes = [self.post(message="price").status_code for _ in range(3)]
+        self.assertEqual(codes, [200, 200, 429])
 
 
 if __name__ == "__main__":

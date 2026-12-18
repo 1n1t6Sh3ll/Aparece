@@ -24,4 +24,4 @@ Right-click the icon > **Options** (or the popup's Settings link):
 - Profile token (optional), sent as the `X-Profile-Token` header. Stored in `chrome.storage.local`, never synced.
 - Language: browser default, English or Spanish.
 
-Permissions: `activeTab`, `scripting`, `storage`, host access to `http://localhost:8000/*`. Other API origins are optional and requested on save. All page and API text is inserted with `textContent` (no `innerHTML`).
+Permissions: `activeTab`, `scripting`, `storage`, host access to `http://localhost:8000/*`. Other API origins (https only; plain http is allowed just for localhost) are optional and requested on save. All page and API text is inserted with `textContent` (no `innerHTML`).

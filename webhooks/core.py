@@ -61,7 +61,7 @@ def verify(secret, body, header, tolerance=300, now=None):
         return False
     if abs((time.time() if now is None else now) - t) > tolerance:
         return False
-    return hmac.compare_digest(sign(secret, body, t), f"t={t},v1={parts.get('v1', '')}")
+    return hmac.compare_digest(sign(secret, body, t).encode(), f"t={t},v1={parts.get('v1', '')}".encode())
 
 
 def emit(product_public_id, type_, data, only_webhook=None):
@@ -113,9 +113,10 @@ def attempt(d):
     headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, "X-ProductLens-Event-Id": d["event_id"],
                "X-ProductLens-Event-Type": d["type"], "X-ProductLens-Signature": sign(d["secret"], d["body"])}
     try:
-        r = requests.post(d["url"], data=d["body"].encode(), headers=headers, timeout=TIMEOUT, allow_redirects=False)
+        with safe_fetch.pinned():  # the socket's peer is re-checked too, so DNS rebinding cannot reach a private IP
+            r = requests.post(d["url"], data=d["body"].encode(), headers=headers, timeout=TIMEOUT, allow_redirects=False)
         r.close()
-    except requests.RequestException as e:
+    except (requests.RequestException, OSError) as e:
         return False, None, type(e).__name__
     if 200 <= r.status_code < 300:
         return True, r.status_code, None

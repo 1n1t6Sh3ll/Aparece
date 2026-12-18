@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -119,21 +119,24 @@ def visibility_records(pid):
     return out
 
 
-def experiment_records(pids):
-    """Experiments on the product (treated or control), their result rows (without the bulky raw report) and the
-    lift analysis computed by experiments.lift.analyze (status, statement, caveat, flags, guardrail)."""
+def experiment_records(pids, manage_token=None):
+    """Experiments on the product (treated or control) that manage_token owns, their result rows (without the bulky
+    raw report) and the lift analysis computed by experiments.lift.analyze (status, statement, caveat, flags,
+    guardrail). Chat needs no login, so without the experiment's own token none are included."""
     try:
         from experiments import lift, store as exp  # optional package (TEAM-42)
     except ImportError:
         return []
     pids = {p for p in pids if p}
+    if not pids or not manage_token:
+        return []
     out = []
     for eid in exp.all_ids():
         e = exp.get(eid)
-        if not pids or not pids & {e.get("product_id"), *(e.get("control_products") or [])}:
+        if not pids & {e.get("product_id"), *(e.get("control_products") or [])} or not exp.owns(e, manage_token):
             continue
         results = exp.results(eid)
-        out.append(engine.record("experiment", eid, e, e.get("created_at")))
+        out.append(engine.record("experiment", eid, exp.public(e), e.get("created_at")))
         out += [engine.record("experiment_result", r["result_id"],
                               {"experiment": eid, **{k: v for k, v in r.items() if k != "report"}}, r.get("at"))
                 for r in results]
@@ -171,15 +174,16 @@ def monitor_pid(product_id, manage_token):
     return pid
 
 
-def collect(pid, monitor_id=None):
-    """pid: public monitor id or dataset product id. monitor_id: authorized internal monitor id (monitor_pid)."""
+def collect(pid, monitor_id=None, manage_token=None):
+    """pid: public monitor id or dataset product id. monitor_id: authorized internal monitor id (monitor_pid).
+    manage_token: the caller's X-Manage-Token, which unlocks the experiments it owns."""
     recs, dataset_pid = [], pid
     if monitor_id is not None:
         recs, linked = monitor_records(monitor_id)
         dataset_pid = linked
     if dataset_pid:
         recs += dataset_records(dataset_pid)
-    return (recs + visibility_records(dataset_pid) + experiment_records([pid, dataset_pid] if pid else [])
+    return (recs + visibility_records(dataset_pid) + experiment_records([pid, dataset_pid] if pid else [], manage_token)
             + company_records())
 
 
@@ -205,16 +209,21 @@ def audit_log(req, result, manage_token=None):
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest, x_manage_token: str | None = Header(None)):
+async def chat(req: ChatRequest, request: Request, x_manage_token: str | None = Header(None)):
+    try:  # CHAT_TOKEN is optional (the web UI sends none), so a paid CHAT_LLM needs a per-client cap
+        from profile_api import rate_limit
+        rate_limit(request, "chat", "CHAT_RATE_LIMIT", 30)
+    except ImportError:
+        pass
     expected = os.environ.get("CHAT_TOKEN")
-    if expected and not (req.token and hmac.compare_digest(req.token, expected)):
+    if expected and not (req.token and hmac.compare_digest(req.token.encode(), expected.encode())):
         raise HTTPException(401, "invalid chat token")
     try:
         backend = llm.get()
     except ValueError as e:
         raise HTTPException(500, str(e))
     monitor_id = await run_in_threadpool(monitor_pid, req.product_id, x_manage_token)
-    records = await run_in_threadpool(collect, req.product_id, monitor_id)
+    records = await run_in_threadpool(collect, req.product_id, monitor_id, x_manage_token)
     try:
         result = await run_in_threadpool(engine.answer, records, search_question(req.message), backend,
                                          [t.model_dump() for t in req.history])

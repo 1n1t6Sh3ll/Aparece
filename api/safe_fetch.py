@@ -11,9 +11,11 @@ import re
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit
 
 import requests
+import urllib3.util.connection
 
 import commoncrawl
 from fetch import USER_AGENT, robots_allows
@@ -95,6 +97,44 @@ class FetchError(Exception):
         self.status, self.detail = status, detail
 
 
+# IPv6 ranges that carry an IPv4 address in their low 32 bits and can reach it (NAT64, deprecated v4-compatible).
+EMBEDS_V4 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96"))
+
+
+def public_ip(addr):
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    if any(ip in n for n in EMBEDS_V4):
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip.is_global and not ip.is_multicast
+
+
+_pin = threading.local()
+_connect = urllib3.util.connection.create_connection
+
+
+def _checked_connect(address, *args, **kwargs):
+    """Inside pinned(): refuse a socket whose peer is not public. DNS can change between check_url and the connect
+    (rebinding), so the address actually connected to is checked too, before any request byte is sent."""
+    sock = _connect(address, *args, **kwargs)
+    if getattr(_pin, "on", False) and not public_ip(sock.getpeername()[0]):
+        sock.close()
+        raise OSError("connected to a non-public address")
+    return sock
+
+
+urllib3.util.connection.create_connection = _checked_connect  # urllib3 looks it up per connection
+
+
+@contextmanager
+def pinned():
+    """Requests made in this block (this thread only) may connect to public IPs only."""
+    _pin.on = True
+    try:
+        yield
+    finally:
+        _pin.on = False
+
+
 def check_url(url):
     """Reject non-http(s) URLs, Amazon hosts, and hosts that resolve to private, loopback, link-local or reserved IPs.
     Runs before the first request and on every redirect hop."""
@@ -108,8 +148,7 @@ def check_url(url):
     except (socket.gaierror, UnicodeError):
         raise FetchError(400, NO_HOST)
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if not ip.is_global or ip.is_multicast:
+        if not public_ip(info[4][0]):
             raise FetchError(400, "URL resolves to a non-public address")
     return p
 
@@ -136,8 +175,9 @@ def get_once(url, deadline):
     for _ in range(MAX_REDIRECTS + 1):
         check_url(url)
         try:
-            r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=remaining(deadline), stream=True,
-                             allow_redirects=False)
+            with pinned():
+                r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=remaining(deadline), stream=True,
+                                 allow_redirects=False)
         except requests.RequestException as e:
             raise FetchError(502, f"fetch failed: {type(e).__name__}")
         with r:

@@ -33,3 +33,5 @@ api/tests/
 **/tests/
 **/__pycache__
 **/.env
+# .env.local etc.: web/ is copied in and Vite bakes VITE_* values into the public bundle
+**/.env.*

@@ -1,4 +1,5 @@
 """Outgoing webhooks (TEAM-51) against a local mock receiver. No network beyond 127.0.0.1, no paid calls."""
+import contextlib
 import json
 import os
 import sys
@@ -25,7 +26,7 @@ PAGES = {v: (FIX / f"tee_{v}.html").read_text(encoding="utf-8") for v in ("v1", 
 URL = "https://shop.example.com/products/everyday-tee"
 EMAIL = "shop@example.com"
 client = TestClient(main.app)
-REAL_CHECK = safe_fetch.check_url
+REAL_CHECK, REAL_PINNED = safe_fetch.check_url, safe_fetch.pinned
 
 
 class Receiver:
@@ -69,8 +70,9 @@ class WebhooksTest(unittest.TestCase):
                "PRODUCTLENS_DATA": str(data), "MONITOR_DELAY": "0", "WEBHOOKS_WORKER": "0",
                "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "BENCHMARK_MAX_USD": ""}
         self.page = PAGES["v1"]
-        # check_url is patched to allow the loopback mock receiver; SSRF tests use REAL_CHECK explicitly.
+        # check_url/pinned are patched to allow the loopback mock receiver; SSRF tests use the real ones explicitly.
         for p in (mock.patch.dict(os.environ, env), mock.patch.object(safe_fetch, "check_url"),
+                  mock.patch.object(safe_fetch, "pinned", contextlib.nullcontext),
                   mock.patch.object(safe_fetch, "fetch_page", side_effect=lambda u: (u, self.page))):
             p.start()
             self.addCleanup(p.stop)
@@ -215,6 +217,19 @@ class WebhooksTest(unittest.TestCase):
         d = store.deliveries(h["webhook"]["id"])[0]
         self.assertTrue(d["last_error"].startswith("url rejected"))
         self.assertEqual(self.rx.requests, [])
+
+    def test_dns_rebinding_blocked_at_connect(self):
+        h = self.hook(["snapshot.created"])
+        with mock.patch.object(safe_fetch, "pinned", REAL_PINNED):  # check_url passed, but the socket is loopback
+            core.emit(self.product, "snapshot.created", {})
+        d = store.deliveries(h["webhook"]["id"])[0]
+        self.assertEqual((d["status"], d["last_status_code"]), ("pending", None))
+        self.assertEqual(self.rx.requests, [])
+
+    def test_verify_rejects_non_ascii_signature(self):
+        body, now = b"{}", 1_700_000_000
+        self.assertTrue(core.verify("whsec_x", body, core.sign("whsec_x", body, now), now=now))
+        self.assertFalse(core.verify("whsec_x", body, f"t={now},v1=\u00e9", now=now))
 
 
 if __name__ == "__main__":

@@ -199,3 +199,50 @@ class ProfileTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionCookieTest(unittest.TestCase):
+    """The web app keeps access keys in an HttpOnly cookie, never in page-readable storage."""
+    h = ProfileTest.h
+
+    def setUp(self):
+        ProfileTest.setUp(self)  # same temp DBs, without re-running ProfileTest's tests
+        self.c = TestClient(main.app)  # own cookie jar
+
+    def company(self, name):
+        r = self.c.post("/v1/profile", json={**BODY, "company": {**BODY["company"], "name": name}})
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()["token"]
+
+    def test_sign_in_sets_httponly_strict_cookie_and_never_returns_keys(self):
+        tok = self.company("Acme")
+        self.assertEqual(self.c.post("/v1/session", json={"token": "nope"}).status_code, 401)
+        r = self.c.post("/v1/session", json={"token": tok})
+        self.assertEqual(r.json(), {"accounts": [{"name": "Acme"}], "active": 0})
+        self.assertNotIn(tok, r.text)
+        cookie = r.headers["set-cookie"].lower()
+        for attr in ("httponly", "samesite=strict", "path=/v1"):
+            self.assertIn(attr, cookie)
+        self.assertNotIn("secure", cookie)  # plain http (local dev): a Secure cookie would never be stored
+        self.assertEqual(self.c.get("/v1/profile").json()["company"]["name"], "Acme")  # cookie authenticates
+        https = self.c.post("/v1/session", json={"token": tok}, headers={"X-Forwarded-Proto": "https"})
+        self.assertIn("secure", https.headers["set-cookie"].lower())
+
+    def test_switch_sign_out_and_header_still_wins(self):
+        a, b = self.company("A"), self.company("B")
+        self.c.post("/v1/session", json={"token": a})
+        self.assertEqual(self.c.post("/v1/session", json={"token": b}).json()["accounts"], [{"name": "B"}, {"name": "A"}])
+        self.assertEqual(self.c.post("/v1/session/switch", json={"index": 1}).json()["accounts"][0], {"name": "A"})
+        self.assertEqual(self.c.get("/v1/profile").json()["company"]["name"], "A")
+        self.assertEqual(self.c.get("/v1/profile", headers=self.h(b)).json()["company"]["name"], "B")  # extension
+        self.assertEqual(self.c.post("/v1/session/switch", json={"index": 5}).status_code, 404)
+        self.assertEqual(self.c.delete("/v1/session").json(), {"accounts": [{"name": "B"}], "active": 0})
+        self.assertEqual(self.c.delete("/v1/session").json(), {"accounts": [], "active": None})
+        self.assertEqual(self.c.get("/v1/profile").status_code, 401)
+
+    def test_deleted_profile_drops_out_of_session(self):
+        a, b = self.company("A"), self.company("B")
+        self.c.post("/v1/session", json={"token": a})
+        self.c.post("/v1/session", json={"token": b})
+        self.assertEqual(self.c.delete("/v1/profile").status_code, 200)  # deletes B, the active one
+        self.assertEqual(self.c.get("/v1/session").json(), {"accounts": [{"name": "A"}], "active": 0})

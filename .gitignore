@@ -9,6 +9,8 @@ AGENTS.md
 scripts/
 *.pyc
 .env
+.env.*
+!.env.example
 .venv/
 venv/
 *.db

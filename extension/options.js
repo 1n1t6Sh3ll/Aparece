@@ -19,6 +19,8 @@ getSettings().then((s) => {
     try {
       url = new URL($("apiBase").value.trim() || DEFAULTS.apiBase);
       if (!/^https?:$/.test(url.protocol)) throw new Error();
+      // The profile token rides on every request: plain http only to this machine.
+      if (url.protocol === "http:" && !["localhost", "127.0.0.1"].includes(url.hostname)) throw new Error();
     } catch {
       msg.textContent = T.badUrl;
       return;
