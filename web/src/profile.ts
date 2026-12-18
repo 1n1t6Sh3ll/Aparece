@@ -1,4 +1,4 @@
-import { api, store } from "./lib";
+import { api, ApiError } from "./lib";
 import { productPrefix } from "./prefill";
 import type { Audit } from "./types";
 
@@ -21,31 +21,33 @@ export interface Profile {
 }
 export interface Shared { company: { name: string; website: string }; language: string; products: Product[] }
 
-/** Access keys live only in this browser. Several companies can be kept; one is active (the company switcher). */
-const KEY = "pl.profileToken";
-const LIST = "pl.accounts";
-export type Account = { token: string; name: string };
-export const accounts = (): Account[] => { try { return JSON.parse(store.get(LIST) || "[]"); } catch { return []; } };
-const saveAccounts = (a: Account[]) => store.set(LIST, JSON.stringify(a));
-export const token = {
-  get: () => store.get(KEY),
-  set: (t: string, name = "") => {
-    store.set(KEY, t);
-    const rest = accounts().filter((a) => a.token !== t);
-    saveAccounts([...rest, { token: t, name: name || accounts().find((a) => a.token === t)?.name || "" }]);
-  },
-  /** Forget the active key on this device and fall back to another saved company, if any. */
-  clear: () => {
-    const cur = store.get(KEY);
-    const rest = accounts().filter((a) => a.token !== cur);
-    saveAccounts(rest);
-    try { if (rest.length) localStorage.setItem(KEY, rest[rest.length - 1].token); else localStorage.removeItem(KEY); } catch { /* */ }
-  },
-  name: (t: string, name: string) => saveAccounts(accounts().map((a) => (a.token === t ? { ...a, name } : a))),
+/** Access keys are kept by the server in an HttpOnly, SameSite=Strict cookie: page scripts (and so any injected
+ * script) cannot read them. The page only ever sees company names. Several companies can be saved; the first is active. */
+export type SessionInfo = { accounts: { name: string }[]; active: number | null };
+export const session = {
+  get: () => api<SessionInfo>("/v1/session"),
+  signIn: (token: string) => api<SessionInfo>("/v1/session", { method: "POST", body: JSON.stringify({ token }) }),
+  switchTo: (index: number) => api<SessionInfo>("/v1/session/switch", { method: "POST", body: JSON.stringify({ index }) }),
+  signOut: () => api<SessionInfo>("/v1/session", { method: "DELETE" }),
 };
 
+/** One-time move of keys that older versions kept in localStorage into the cookie, then erase them from storage.
+ * Kept in storage if the server could not be reached, so a network error never loses a key. */
+export async function migrateStoredKeys() {
+  let keys: string[];
+  try {
+    const active = localStorage.getItem("pl.profileToken");
+    const saved = (JSON.parse(localStorage.getItem("pl.accounts") || "[]") as { token?: string }[]).map((a) => a.token || "");
+    keys = [...saved.filter((t) => t && t !== active), ...(active ? [active] : [])];  // signed in last = active
+  } catch { return; }
+  let offline = false;
+  for (const t of keys) await session.signIn(t).catch((e) => { if (e instanceof ApiError && e.status === 0) offline = true; });
+  if (!offline) try { localStorage.removeItem("pl.profileToken"); localStorage.removeItem("pl.accounts"); } catch { /* */ }
+}
+
+/** Profile API call: the session cookie authenticates it (same origin). */
 export function papi<R>(path: string, init?: RequestInit): Promise<R> {
-  return api<R>(path, { ...init, headers: { "X-Profile-Token": token.get() || "" } });
+  return api<R>(path, init);
 }
 
 export const emptyCompany = (): Company => ({ name: "", website: "", sells: "", brand: "", markets: [], languages: [], price_positioning: "",

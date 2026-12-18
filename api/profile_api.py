@@ -1,7 +1,8 @@
 """Merchant profile routes (TEAM-45). HTTP only; storage is profile/store.py (own SQLite, PROFILE_DB).
 
 POST   /v1/profile                                create; returns a random access token ONCE (stored hashed)
-GET|PUT|DELETE /v1/profile                        X-Profile-Token header
+GET|PUT|DELETE /v1/profile                        X-Profile-Token header, else the session cookie
+GET|POST|DELETE /v1/session, POST /v1/session/switch   the web app's saved keys, in an HttpOnly cookie
 POST   /v1/profile/products                       add a product (URL, or manual details labelled merchant-stated)
 DELETE /v1/profile/products/{id}
 POST   /v1/profile/products/{id}/audit            runs /v1/audit and keeps the result + normalized record
@@ -20,7 +21,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Body, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 import audit_api
@@ -127,6 +128,83 @@ def stored_profile(p: ProfileIn):
     return d
 
 
+COOKIE = "pl_session"
+MAX_ACCOUNTS = 20
+
+
+def cookie_tokens(request: Request):
+    """The web app's saved access keys, active first. They live in an HttpOnly cookie, so page scripts (and any
+    injected script) cannot read them, unlike localStorage. Keys are token_urlsafe, so "." never occurs in one."""
+    return [t for t in (request.cookies.get(COOKIE) or "").split(".") if t][:MAX_ACCOUNTS]
+
+
+def profile_token(request: Request, x_profile_token: str | None = Header(None)):
+    """The X-Profile-Token header (extension, scripts) wins; else the active key in the session cookie."""
+    if x_profile_token:
+        return x_profile_token
+    tokens = cookie_tokens(request)
+    return tokens[0] if tokens else None
+
+
+def set_session(request: Request, response: Response, tokens):
+    # SameSite=Strict: other sites cannot make the browser send it (CSRF). Secure whenever the browser is on https
+    # (Fly terminates TLS and sets X-Forwarded-Proto; a spoofed header can only make the cookie stricter).
+    opts = {"path": "/v1", "httponly": True, "samesite": "strict",
+            "secure": request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"}
+    if tokens:
+        response.set_cookie(COOKIE, ".".join(tokens[:MAX_ACCOUNTS]), max_age=365 * 86400, **opts)
+    else:
+        response.delete_cookie(COOKIE, **opts)
+
+
+def session_view(request: Request, response: Response, tokens, renew=False):
+    """Company names only: keys never go back to the page. Keys whose profile was deleted are dropped."""
+    keep, names = [], []
+    for t in tokens:
+        p = store.get(t)
+        if p:
+            keep.append(t)
+            names.append((p.get("company") or {}).get("name", ""))
+    if renew or keep != cookie_tokens(request):  # renew: a sign-in also refreshes expiry and Secure
+        set_session(request, response, keep)
+    return {"accounts": [{"name": n} for n in names], "active": 0 if keep else None}
+
+
+class SessionIn(BaseModel):
+    token: str = Field(..., min_length=1, max_length=200)
+
+
+class SwitchIn(BaseModel):
+    index: int = Field(..., ge=0, lt=MAX_ACCOUNTS)
+
+
+@router.get("/session")
+def session(request: Request, response: Response):
+    return session_view(request, response, cookie_tokens(request))
+
+
+@router.post("/session")
+def sign_in(body: SessionIn, request: Request, response: Response):
+    """Check a key and make it the active company (added to the saved ones)."""
+    if store.get(body.token) is None:
+        raise HTTPException(401, "missing or unknown X-Profile-Token")
+    return session_view(request, response, [body.token, *(t for t in cookie_tokens(request) if t != body.token)], True)
+
+
+@router.post("/session/switch")
+def switch(body: SwitchIn, request: Request, response: Response):
+    tokens = cookie_tokens(request)
+    if body.index >= len(tokens):
+        raise HTTPException(404, "no such account")
+    return session_view(request, response, [tokens[body.index], *(t for i, t in enumerate(tokens) if i != body.index)])
+
+
+@router.delete("/session")
+def sign_out(request: Request, response: Response):
+    """Forget the active key on this browser; the next saved company, if any, becomes active."""
+    return session_view(request, response, cookie_tokens(request)[1:])
+
+
 def need(value):
     if value is None:
         raise HTTPException(401, "missing or unknown X-Profile-Token")
@@ -141,23 +219,23 @@ def create(body: CreateIn, request: Request):
 
 
 @router.get("/profile")
-def read(x_profile_token: str | None = Header(None)):
+def read(x_profile_token: str | None = Depends(profile_token)):
     return need(store.get(x_profile_token))
 
 
 @router.put("/profile")
-def replace(body: ProfileIn, x_profile_token: str | None = Header(None)):
+def replace(body: ProfileIn, x_profile_token: str | None = Depends(profile_token)):
     return need(store.update(x_profile_token, stored_profile(body)))
 
 
 @router.delete("/profile")
-def remove(x_profile_token: str | None = Header(None)):
+def remove(x_profile_token: str | None = Depends(profile_token)):
     need(store.delete(x_profile_token) or None)
     return {"deleted": True}
 
 
 @router.post("/profile/products", status_code=201)
-def add_product(body: Product, x_profile_token: str | None = Header(None)):
+def add_product(body: Product, x_profile_token: str | None = Depends(profile_token)):
     try:
         return need(store.add_product(x_profile_token, body.stored()))
     except ValueError as e:
@@ -165,7 +243,7 @@ def add_product(body: Product, x_profile_token: str | None = Header(None)):
 
 
 @router.delete("/profile/products/{pid}")
-def remove_product(pid: int, x_profile_token: str | None = Header(None)):
+def remove_product(pid: int, x_profile_token: str | None = Depends(profile_token)):
     need(store.get(x_profile_token))
     if not store.remove_product(x_profile_token, pid):
         raise HTTPException(404, "product not found")
@@ -237,7 +315,7 @@ def read_audit(audit_id: str, response: Response):
 
 
 @router.post("/profile/products/{pid}/audit")
-def audit_product(pid: int, x_profile_token: str | None = Header(None)):
+def audit_product(pid: int, x_profile_token: str | None = Depends(profile_token)):
     need(store.get(x_profile_token))
     p = store.product(x_profile_token, pid)
     if not p:
@@ -247,7 +325,7 @@ def audit_product(pid: int, x_profile_token: str | None = Header(None)):
 
 
 @router.put("/profile/products/{pid}/suggestion")
-def decide(pid: int, body: Decision, x_profile_token: str | None = Header(None)):
+def decide(pid: int, body: Decision, x_profile_token: str | None = Depends(profile_token)):
     need(store.get(x_profile_token))
     p = store.set_suggestion(x_profile_token, pid, body.field, body.model_dump(exclude={"field"}))
     if not p:
@@ -256,13 +334,13 @@ def decide(pid: int, body: Decision, x_profile_token: str | None = Header(None))
 
 
 @router.post("/profile/share")
-def share_on(x_profile_token: str | None = Header(None)):
+def share_on(x_profile_token: str | None = Depends(profile_token)):
     need(store.get(x_profile_token))
     return {"share_token": store.set_share(x_profile_token, True)}
 
 
 @router.delete("/profile/share")
-def share_off(x_profile_token: str | None = Header(None)):
+def share_off(x_profile_token: str | None = Depends(profile_token)):
     need(store.get(x_profile_token))
     store.set_share(x_profile_token, False)
     return {"share_token": None}

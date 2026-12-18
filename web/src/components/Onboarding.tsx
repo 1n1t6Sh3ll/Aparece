@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, KeyRound, Plus, Trash2 } from "lucide-react";
 import { api, errorText, useI18n } from "../lib";
-import { auditDefaults, CURRENCIES, emptyCompany, papi, token, type Company, type Person, type ProductIn, type Profile } from "../profile";
+import { auditDefaults, CURRENCIES, emptyCompany, papi, session, type Company, type Person, type ProductIn, type Profile } from "../profile";
 import { productLinks, refreshPrefill } from "../prefill";
 import { useSession } from "../session";
 import { useToast } from "../ui";
@@ -24,7 +24,7 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
 /** Create (3 steps) or edit (steps 1-2, PUT) the merchant profile. */
 export default function Onboarding({ edit }: { edit?: Profile }) {
   const { t, lang } = useI18n();
-  const { reload, switchTo } = useSession();
+  const { reload, signIn } = useSession();
   const toast = useToast();
   const [step, setStep] = useState(0);
   const [person, setPerson] = useState<Person>(edit?.person ?? { name: "", role: "", about: "" });
@@ -72,7 +72,7 @@ export default function Onboarding({ edit }: { edit?: Profile }) {
       if (bad) { setBusy(false); return setErr(t("ob.badUrl", { url: bad })); }
       const products = [...list.map((url) => ({ url })), ...manual.filter((m) => m.title?.trim())];
       const r = await api<{ token: string }>("/v1/profile", { method: "POST", body: JSON.stringify({ ...body(), products }) });
-      token.set(r.token, company.name);
+      await session.signIn(r.token);  // saved in the HttpOnly session cookie, not in page storage
       setNewToken(r.token);
     } catch (e) {
       setErr(errorText(e, t).msg);
@@ -94,7 +94,7 @@ export default function Onboarding({ edit }: { edit?: Profile }) {
             </button>
           </div>
           <p className="mt-3 flex gap-2 text-sm text-amber-700 dark:text-amber-400"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{t("ob.tokenWarn")}</p>
-          <button className="btn-primary mt-6 w-full" onClick={() => switchTo(newToken)}>{t("ob.toDashboard")} <ArrowRight className="size-4" aria-hidden /></button>
+          <button className="btn-primary mt-6 w-full" onClick={() => signIn(newToken)}>{t("ob.toDashboard")} <ArrowRight className="size-4" aria-hidden /></button>
         </div>
       </div>
     );

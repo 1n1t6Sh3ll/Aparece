@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { allManageTokens, api, ApiError, errorText, fieldLabel, money, useI18n } from "../lib";
 import { history, type Monitored } from "../history";
-import { auditDefaults, papi, productName, token, type Product } from "../profile";
+import { auditDefaults, papi, productName, type Product } from "../profile";
 import { isBarePrefix } from "../prefill";
 import { useSession } from "../session";
 import { Empty, ErrorBox, PageHeader, Stat, Tabs, useTheme, useToast } from "../ui";
@@ -146,7 +146,7 @@ export function Landing() {
 /** Sign in with an access key (adds the company to the switcher). */
 export function SignIn() {
   const { t } = useI18n();
-  const { switchTo } = useSession();
+  const { signIn } = useSession();
   const toast = useToast();
   const [tok, setTok] = useState("");
   const [err, setErr] = useState("");
@@ -155,12 +155,8 @@ export function SignIn() {
     e.preventDefault();
     setBusy(true); setErr("");
     try {
-      const r = await fetch("/v1/profile", { headers: { "X-Profile-Token": tok.trim() } });
-      if (r.status === 401) throw new ApiError(401, "bad");
-      const p = await r.json();
-      token.set(tok.trim(), p.company?.name);
-      switchTo(tok.trim());
-      toast("ok", t("si.ok", { name: p.company?.name || "" }));
+      const s = await signIn(tok.trim());  // checks the key; the server keeps it in an HttpOnly cookie
+      toast("ok", t("si.ok", { name: s.accounts[0]?.name || "" }));
     } catch (x) {
       setErr(x instanceof ApiError && x.status === 401 ? t("home.badToken") : errorText(x, t).msg);
     }

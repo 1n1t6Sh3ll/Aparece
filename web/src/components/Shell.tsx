@@ -4,7 +4,6 @@ import {
   Moon, Package, Plus, Scale, ScanSearch, Settings, Sun, UserPlus, X, BookOpen,
 } from "lucide-react";
 import { useI18n } from "../lib";
-import { accounts, token } from "../profile";
 import { useSession } from "../session";
 import { useShortcuts, useTheme } from "../ui";
 
@@ -22,7 +21,7 @@ export const NAV = [
 
 function Switcher() {
   const { t } = useI18n();
-  const { profile, signedIn, switchTo } = useSession();
+  const { accounts, profile, signedIn, switchTo } = useSession();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -38,7 +37,6 @@ function Switcher() {
       </div>
     );
   }
-  const cur = token.get();
   return (
     <div className="relative" ref={ref}>
       <button className="btn-outline max-w-[10rem] px-2.5 sm:max-w-[14rem]" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -49,11 +47,11 @@ function Switcher() {
       {open && (
         <div role="menu" className="card absolute right-0 z-40 mt-2 w-64 p-1 shadow-lg">
           <p className="eyebrow px-2 py-1.5">{t("sw.companies")}</p>
-          {accounts().map((a) => (
-            <button key={a.token} role="menuitemradio" aria-checked={a.token === cur} onClick={() => { setOpen(false); switchTo(a.token); }}
+          {accounts.map((a, i) => (
+            <button key={i} role="menuitemradio" aria-checked={i === 0} onClick={() => { setOpen(false); if (i) switchTo(i); }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-[var(--surface-2)]">
               <Building2 className="size-4 muted" aria-hidden /><span className="flex-1 truncate">{a.name || t("sw.unnamed")}</span>
-              {a.token === cur && <Check className="size-4 text-[var(--accent)]" aria-hidden />}
+              {i === 0 && <Check className="size-4 text-[var(--accent)]" aria-hidden />}
             </button>
           ))}
           <div className="my-1 border-t border-[var(--border)]" />
